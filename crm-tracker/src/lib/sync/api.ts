@@ -40,18 +40,37 @@ export const syncEnabled = (): boolean => import.meta.env.MODE !== 'single' && !
 let backendMissing = false;
 export const resetBackendProbe = () => { backendMissing = false; };
 
-/** Public: which version is published. Resolves to null when the API cannot be reached (offline, no backend, a static copy). */
-export async function fetchStatus(): Promise<SnapshotStatus | null> {
-  if (!syncEnabled()) return null;
+export type StatusKind = 'ok' | 'no-backend' | 'unreachable' | 'http-error' | 'bad-response';
+export interface StatusProbe {
+  status: SnapshotStatus | null;
+  kind: StatusKind;
+  /** why the published data could not be read, in words for a person; null when it could (or when there is no service by design) */
+  error: string | null;
+  at: string;
+}
+
+/** Public: which version is published, and when it fails, exactly how. Never throws. */
+export async function probeStatus(): Promise<StatusProbe> {
+  const at = new Date().toISOString();
+  if (!syncEnabled()) return { status: null, kind: 'no-backend', error: null, at };
   try {
     const res = await fetch('/api/snapshot', { cache: 'no-cache', credentials: 'omit' });
     const json = (res.headers.get('content-type') ?? '').includes('json');
-    if (res.status === 404 || res.status === 405 || (res.ok && !json)) backendMissing = true; // a static host, or a single-page fallback answering for /api
-    if (!res.ok || !json) return null;
-    return (await res.json()) as SnapshotStatus;
-  } catch {
-    return null;
+    if (res.status === 404 || res.status === 405 || (res.ok && !json)) {
+      backendMissing = true; // a static host, or a single-page fallback answering for /api
+      return { status: null, kind: 'no-backend', error: null, at };
+    }
+    if (!res.ok) return { status: null, kind: 'http-error', error: `The publishing service answered ${res.status}${res.status >= 500 ? ' (the server could not read the Blob store)' : ''}.`, at };
+    if (!json) return { status: null, kind: 'bad-response', error: 'The publishing service sent an unreadable answer.', at };
+    return { status: (await res.json()) as SnapshotStatus, kind: 'ok', error: null, at };
+  } catch (e) {
+    return { status: null, kind: 'unreachable', error: `The publishing service could not be reached${e instanceof Error && e.message ? ` (${e.message})` : ''}.`, at };
   }
+}
+
+/** Public: which version is published. Resolves to null when the API cannot be reached (offline, no backend, a static copy). */
+export async function fetchStatus(): Promise<SnapshotStatus | null> {
+  return (await probeStatus()).status;
 }
 
 export async function fetchDatasetBytes(sha: string): Promise<Uint8Array> {

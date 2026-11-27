@@ -5,12 +5,14 @@ import { decodeDataset, encodeDataset, sha256Hex } from '../publish/codec.js';
 import { diffDatasets } from '../publish/diff.js';
 import { sanitizePayload } from '../publish/sanitize.js';
 import type { DatasetChange, PublishedDataset, SnapshotStatus } from '../publish/types.js';
-import { adminPublish, fetchDatasetBytes, fetchStatus, stagePart, type PublishOutcome } from './api';
+import { adminPublish, fetchDatasetBytes, fetchStatus, probeStatus, stagePart, type PublishOutcome } from './api';
 import { ensureBaseline, loadSync, localChanges, markClean, metaSig, saveSync } from './state';
 import { decodeSnapshot } from '../store/snapshot';
 
 export interface SyncResult {
-  state: 'none' | 'offline' | 'current' | 'updated';
+  state: 'none' | 'offline' | 'current' | 'updated' | 'error';
+  /** set when the latest published data could not be retrieved or applied: the reason, for a warning on screen. null otherwise. */
+  error: string | null;
   /** the publishing service answered and is set up (nothing may be published yet) */
   configured: boolean;
   versionId: string | null;
@@ -41,48 +43,61 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T> {
  */
 export function syncPublished(opts: { force?: boolean; status?: SnapshotStatus | null } = {}): Promise<SyncResult> {
   return exclusive(async () => {
-    const st = opts.status === undefined ? await fetchStatus() : opts.status;
     const state = await ensureBaseline();
-    if (!st) return { state: 'offline', configured: false, versionId: state.versionId, publishedAt: state.publishedAt, changed: [], keptLocal: state.keptLocal };
-    if (!st.configured || !st.version) return { state: 'none', configured: st.configured, versionId: state.versionId, publishedAt: state.publishedAt, changed: [], keptLocal: [] };
-    const v = st.version;
-    const checkedAt = new Date().toISOString();
-    if (!opts.force && v.versionId === state.versionId && state.keptLocal.length === 0) {
-      await saveSync({ ...state, checkedAt });
-      return { state: 'current', configured: true, versionId: v.versionId, publishedAt: st.publishedAt, changed: [], keptLocal: [] };
-    }
-    const dirty = new Map((await localChanges()).map((c) => [c.id, c]));
-    const changed: string[] = [];
-    const keptLocal: string[] = [];
-    const next = { ...state, shas: { ...state.shas }, sigs: { ...state.sigs } };
-    for (const d of v.datasets) {
-      if (dirty.has(d.id)) {
-        keptLocal.push(d.id);
-        continue;
+    const base = { versionId: state.versionId, publishedAt: state.publishedAt, changed: [] as string[] };
+    try {
+      let st: SnapshotStatus | null;
+      let why: string | null = null;
+      if (opts.status !== undefined) st = opts.status;
+      else {
+        const probe = await probeStatus();
+        st = probe.status;
+        why = probe.error;
       }
-      if (!opts.force && state.shas[d.id] === d.sha256) continue;
-      const p = await downloadVerified(d);
-      // the downloads take a while: look again, right before writing, whether an import landed on this dataset meanwhile
-      const here = (await listMeta()).find((m) => m.id === d.id);
-      if (here ? state.sigs[d.id] !== metaSig(here) : state.sigs[d.id] !== undefined) {
-        keptLocal.push(d.id);
-        continue;
+      if (!st) return { ...base, state: 'offline', configured: false, keptLocal: state.keptLocal, error: why };
+      if (!st.configured || !st.version) return { ...base, state: 'none', configured: st.configured, keptLocal: [], error: null };
+      const v = st.version;
+      const checkedAt = new Date().toISOString();
+      if (!opts.force && v.versionId === state.versionId && state.keptLocal.length === 0) {
+        await saveSync({ ...state, checkedAt });
+        return { ...base, state: 'current', configured: true, versionId: v.versionId, publishedAt: st.publishedAt, keptLocal: [], error: null };
       }
-      await saveDataset(p);
-      next.shas[d.id] = d.sha256;
-      next.sigs[d.id] = metaSig(p.meta);
-      changed.push(d.id);
+      const dirty = new Map((await localChanges()).map((c) => [c.id, c]));
+      const changed: string[] = [];
+      const keptLocal: string[] = [];
+      const next = { ...state, shas: { ...state.shas }, sigs: { ...state.sigs } };
+      for (const d of v.datasets) {
+        if (dirty.has(d.id)) {
+          keptLocal.push(d.id);
+          continue;
+        }
+        if (!opts.force && state.shas[d.id] === d.sha256) continue;
+        const p = await downloadVerified(d);
+        // the downloads take a while: look again, right before writing, whether an import landed on this dataset meanwhile
+        const here = (await listMeta()).find((m) => m.id === d.id);
+        if (here ? state.sigs[d.id] !== metaSig(here) : state.sigs[d.id] !== undefined) {
+          keptLocal.push(d.id);
+          continue;
+        }
+        await saveDataset(p);
+        next.shas[d.id] = d.sha256;
+        next.sigs[d.id] = metaSig(p.meta);
+        changed.push(d.id);
+      }
+      // datasets that were published before and are not any more
+      for (const id of Object.keys(state.shas)) {
+        if (v.datasets.some((d) => d.id === id) || dirty.has(id)) continue;
+        await removeDataset(id);
+        delete next.shas[id];
+        delete next.sigs[id];
+        changed.push(id);
+      }
+      await saveSync({ ...next, versionId: v.versionId, publishedAt: st.publishedAt, keptLocal, checkedAt });
+      return { state: 'updated', configured: true, versionId: v.versionId, publishedAt: st.publishedAt, changed, keptLocal, error: null };
+    } catch (e) {
+      // a failed download or write: nothing half-applied is announced, and the reason is kept for the warning on screen
+      return { ...base, state: 'error', configured: true, keptLocal: state.keptLocal, error: `The latest published data could not be applied: ${e instanceof Error ? e.message : String(e)}` };
     }
-    // datasets that were published before and are not any more
-    for (const id of Object.keys(state.shas)) {
-      if (v.datasets.some((d) => d.id === id) || dirty.has(id)) continue;
-      await removeDataset(id);
-      delete next.shas[id];
-      delete next.sigs[id];
-      changed.push(id);
-    }
-    await saveSync({ ...next, versionId: v.versionId, publishedAt: st.publishedAt, keptLocal, checkedAt });
-    return { state: 'updated', configured: true, versionId: v.versionId, publishedAt: st.publishedAt, changed, keptLocal };
   });
 }
 

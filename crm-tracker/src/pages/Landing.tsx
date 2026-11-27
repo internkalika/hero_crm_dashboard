@@ -4,6 +4,7 @@ import { useData } from '@/state/DataContext';
 import { useDealerProfile } from '@/components/filters';
 import { DataTable } from '@/components/DataTable';
 import { PageHeader, InfoTip, Segmented } from '@/components/ui';
+import { DataDiagnostics } from '@/components/DataDiagnostics';
 import { DataGate } from '@/components/States';
 // Dealer App vs DataSense SFA: the landing page. All primitives (cards, charts, tables) come from the host app via __B().
 import {
@@ -488,8 +489,8 @@ function Page({ data, range }: { data: any; range: DateRange | null }) {
   const [f, setF] = useState<Omit<Filters, 'range'>>({ dealers: [], channel: 'both', models: [] });
   const [modal, setModal] = useState('');
   const view = useMemo(() => (ctx ? buildView(ctx, { ...f, range }) : null), [ctx, f, range]);
-  if (!ctx || !view) return h('div', { className: 'lp-note' }, 'No Dealer App order data is loaded, so the 11-dealer comparison cannot be built. Import the Dealer App orders on the Data Import page.');
-  if (view.months.length === 0) return h('div', { className: 'lp' }, h(PageHeader, { title: 'Dealer App vs DataSense SFA' }), h('div', { className: 'lp-note' }, `No Dealer App orders fall in the chosen date range. The data covers ${ctx.launch} to ${ctx.cutoff}; choose dates inside it, or reset the range.`));
+  if (!ctx || !view) return h('div', { className: 'lp' }, h('div', { className: 'lp-note' }, 'No dealer is in both the Dealer App and DataSense data that is loaded, so the comparison cannot be built. Open the data diagnostics below (or Data Management) to see which data is loaded and which dealers match.'), h(DataDiagnostics, { view: null }));
+  if (view.months.length === 0) return h('div', { className: 'lp' }, h(PageHeader, { title: 'Dealer App vs DataSense SFA' }), h('div', { className: 'lp-note' }, `No Dealer App orders fall in the chosen date range. The data covers ${ctx.launch} to ${ctx.cutoff}; choose dates inside it, or reset the range.`), h(DataDiagnostics, { view }));
   const m1 = ctx.months[0];
   const m2 = ctx.months[ctx.months.length - 1];
   const filtered = f.dealers.length > 0 || f.channel !== 'both' || f.models.length > 0;
@@ -498,7 +499,7 @@ function Page({ data, range }: { data: any; range: DateRange | null }) {
   return h('div', { className: 'lp' },
     h(PageHeader, { title: 'Dealer App vs DataSense SFA' }),
     h('div', { className: 'lp-scope' },
-      h('span', { className: 'lp-chip red' }, `${ctx.dealers.length} common dealers`)),
+      h('span', { className: 'lp-chip red' }, ctx.overlapAvailable ? `${view.overlap.common} common dealers` : `${view.overlap.appDealers} Dealer App dealers (DataSense orders not loaded)`)),
     h('div', { className: 'lp-filters', role: 'group', 'aria-label': 'Filters' },
       h(Pick, { label: 'Dealer', all: `All ${ctx.dealers.length} dealers`, value: f.dealers, onChange: (x: any) => setF({ ...f, dealers: x }), options: ctx.dealers.map((d) => ({ value: d.key, label: `${d.name} · ${d.key}` })) }),
       h(Seg, { label: 'Channel', value: f.channel, onChange: (x: any) => setF({ ...f, channel: x as any }), options: [{ value: 'both', label: 'Both' }, { value: 'app', label: 'Dealer App' }, { value: 'ds', label: 'DataSense' }] }),
@@ -508,6 +509,7 @@ function Page({ data, range }: { data: any; range: DateRange | null }) {
     h(Section, { id: 'lp-kpis', title: 'Core comparison', sub: `Dealer App vs DataSense SFA · ${view.periodLabel} · ${view.dealerKeys.length} dealers` }, h(KpiGrid, { v: view, onOpen: setModal })),
     h(Section, { id: 'lp-trends', title: 'Trends', sub: `DataSense SFA ${monthShort(view.trend[0].month)}–${monthShort(m2)} for these dealers · Dealer App from its ${monthName(m1)} launch · ${monthShort(m1)} = ${ctx.wins[m1].label.split(' ')[1]} ${monthShort(m1)}, ${monthShort(m2)} = ${ctx.wins[m2].label.split(' ')[1]} ${monthShort(m2)}, as in the comparison above` }, h(Trends, { v: view, onOpen: setModal })),
     h(Section, { id: 'lp-products', title: 'Models (MBD) and SKUs', right: h('button', { type: 'button', className: 'lp-link', onClick: () => setModal('models') }, 'Open model & SKU data ↗') }, h(Products, { v: view, part: 'visual' })),
+    h(DataDiagnostics, { view }),
     modal && h(Modal, { title, onClose: close },
       modal === 'adoption' ? h(AdoptionPopup, { v: view }) : modal === 'mbd' ? h(MbdPopup, { v: view }) : modal === 'models' ? h(Products, { v: view, part: 'tables' }) : modal.startsWith('m:') ? h(MeasurePopup, { v: view, id: modal.slice(2) }) : null));
 }

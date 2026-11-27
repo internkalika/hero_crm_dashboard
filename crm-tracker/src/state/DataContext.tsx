@@ -10,6 +10,7 @@ import type { Crosswalk } from '../lib/metrics/comparison';
 import { IngestClient, createWorkerClient } from '../lib/ingest/client';
 import { seedIfFirstOpen, snapshotAppData } from '../lib/store/snapshot';
 import { SyncResult, syncPublished } from '../lib/sync/published';
+import { loadSync, localChanges } from '../lib/sync/state';
 import { syncEnabled } from '../lib/sync/api';
 import { monthEnd, todayIso } from '../lib/util/parse';
 
@@ -43,6 +44,19 @@ interface Ctx {
   published: PublishedInfo;
   /** check for a newer published version now (the page also does this on its own) */
   syncNow: () => Promise<SyncResult | null>;
+  /** download the published datasets again (the "Refresh from Published Data" button) and rebuild every dashboard from them */
+  refreshFromPublished: () => Promise<SyncResult>;
+  /** where each dataset in view came from: the published version, the data embedded in the page, or an unpublished local import */
+  provenance: Provenance;
+}
+
+export interface Provenance {
+  /** dataset ids this browser holds from the published version */
+  published: string[];
+  /** dataset ids with an unpublished local import / removal */
+  local: string[];
+  /** when this browser last asked the service */
+  checkedAt: string | null;
 }
 
 export interface PublishedInfo {
@@ -52,6 +66,8 @@ export interface PublishedInfo {
   publishedAt: string | null;
   checkedAt: string | null;
   keptLocal: string[];
+  /** why the latest published data could not be retrieved or applied (null: no problem, or no service by design) */
+  error: string | null;
 }
 
 /** how long the first load waits for the published data before showing what is already stored */
@@ -70,12 +86,13 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
   const [custom, setCustom] = useState<Period | null>(null);
   const [crosswalk, setCrosswalkState] = useState<Crosswalk>({});
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [published, setPublished] = useState<PublishedInfo>({ state: 'unknown', configured: false, versionId: null, publishedAt: null, checkedAt: null, keptLocal: [] });
+  const [published, setPublished] = useState<PublishedInfo>({ state: 'unknown', configured: false, versionId: null, publishedAt: null, checkedAt: null, keptLocal: [], error: null });
+  const [provenance, setProvenance] = useState<Provenance>({ published: [], local: [], checkedAt: null });
   const version = useRef(0);
   const clientRef = useRef<IngestClient | null>(null);
 
   const note = useCallback((r: SyncResult | null) => {
-    if (r) setPublished({ state: r.state, configured: r.configured, versionId: r.versionId, publishedAt: r.publishedAt, checkedAt: new Date().toISOString(), keptLocal: r.keptLocal });
+    if (r) setPublished({ state: r.state, configured: r.configured, versionId: r.versionId, publishedAt: r.publishedAt, checkedAt: new Date().toISOString(), keptLocal: r.keptLocal, error: r.error });
   }, []);
 
   const load = useCallback(async (quiet: boolean) => {
@@ -85,7 +102,16 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
         await seedIfFirstOpen().catch(() => undefined);
         // (the single-file HTML has no backend: syncPublished answers at once without a request)
         // bring in the published version before the first paint, but never hold the page up for long or fail because of it
-        note(await Promise.race([syncPublished().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), FIRST_SYNC_WAIT_MS))]));
+        const first = syncPublished();
+        const late = Symbol('late');
+        const r = await Promise.race([first, new Promise<typeof late>((res) => setTimeout(() => res(late), FIRST_SYNC_WAIT_MS))]);
+        if (r === late) {
+          // the page does not wait longer, but the answer is not thrown away: it is applied (and any failure shown) when it arrives
+          void first.then((x) => {
+            note(x);
+            if (x.changed.length) void load(true);
+          });
+        } else note(r);
       }
       version.current += 1;
       const [d, s, cw, h] = await Promise.all([
@@ -95,6 +121,7 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
         listHistory(),
       ]);
       setData(d);
+      void Promise.all([loadSync(), localChanges()]).then(([s, ch]) => setProvenance({ published: Object.keys(s.shas), local: ch.map((c) => c.id), checkedAt: s.checkedAt })).catch(() => undefined);
       setSettings({ ...defaultSettings, ...s });
       setCrosswalkState(cw);
       setHistory(h);
@@ -115,9 +142,16 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
 
   /** Applies a newer published version and refreshes the dashboards quietly (no spinner, no page change). */
   const syncNow = useCallback(async () => {
-    const r = await syncPublished().catch(() => null);
+    const r = await syncPublished();
     note(r);
-    if (r && r.changed.length) await load(true);
+    if (r.changed.length) await load(true);
+    return r;
+  }, [load, note]);
+
+  const refreshFromPublished = useCallback(async () => {
+    const r = await syncPublished({ force: true });
+    note(r);
+    await load(true);
     return r;
   }, [load, note]);
 
@@ -197,6 +231,8 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
     },
     published,
     syncNow,
+    refreshFromPublished,
+    provenance,
   };
   return <DataCtx.Provider value={value}>{children}</DataCtx.Provider>;
 }

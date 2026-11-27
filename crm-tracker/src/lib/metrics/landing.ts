@@ -1,5 +1,7 @@
+import { DealerSets, OverlapSummary, dealerSets, overlapSummary, validErp } from './dealerOverlap';
+
 // Dealer App vs DataSense SFA: calculation layer for the landing page.
-// Scope: the dealers that are on the Dealer App, every month the Dealer App has data for, the same dates for both channels.
+// Scope: the dealers that are in BOTH systems (the intersection of the Dealer App ERP codes and the DataSense dealer codes), every month the Dealer App has data for, the same dates for both channels.
 // Months are never listed here: they come from the Dealer App order dates, so a newly published month appears by itself.
 // Every figure is computed from the imported records; nothing is estimated or back-filled.
 
@@ -62,6 +64,10 @@ export interface Ctx {
   dsOutsideBefore: { orders: number; value: number }; // DataSense orders of these dealers before the Dealer App launched (not compared)
   dsAfterCutoff: { orders: number };
   models: string[];
+  /** who is in which system (all dates); `sets.common` is the scope of this page */
+  sets: DealerSets;
+  /** false when DataSense orders are not loaded: the scope is then every Dealer App dealer and no overlap is claimed */
+  overlapAvailable: boolean;
 }
 
 const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -84,7 +90,13 @@ export const NO_MODEL = 'Not specified';
 export const modelOf = (l: any): string => ((l.brand ?? '') as string).trim() || NO_MODEL;
 
 export function buildCtx(data: any): Ctx | null {
-  const appLines: any[] = (data.dealerLines ?? []).filter((l: any) => l.dealerKey && l.orderDate);
+  // The scope is decided by the codes, not by the dates: a dealer is "common" when its normalised ERP code is in both systems.
+  const sets = dealerSets(data.dealerLines ?? [], data.dsOrders ?? []);
+  const overlapAvailable = sets.dsRecords > 0;
+  const scope = new Set(overlapAvailable ? sets.common : [...sets.app.keys()]);
+  const appLines: any[] = (data.dealerLines ?? [])
+    .filter((l: any) => l.orderDate && scope.has(validErp(l.dealerKey) ?? ''))
+    .map((l: any) => (l.dealerKey === validErp(l.dealerKey) ? l : { ...l, dealerKey: validErp(l.dealerKey) }));
   if (!appLines.length) return null;
   const names = new Map<string, string>();
   for (const l of appLines) if (!names.has(l.dealerKey)) names.set(l.dealerKey, titleCase(l.outletName || l.dealerKey));
@@ -113,7 +125,9 @@ export function buildCtx(data: any): Ctx | null {
   const keys = new Set(dealers.map((d) => d.key));
   const appSap = new Set<string>();
   for (const l of appLines) if (l.sapOrderId) appSap.add(`${l.dealerKey}|${l.sapOrderId}`);
-  const dsAll: any[] = (data.dsOrders ?? []).filter((o: any) => o.dealerKey && keys.has(o.dealerKey) && o.orderDate);
+  const dsAll: any[] = (data.dsOrders ?? [])
+    .filter((o: any) => o.orderDate && keys.has(validErp(o.dealerKey) ?? ''))
+    .map((o: any) => (o.dealerKey === validErp(o.dealerKey) ? o : { ...o, dealerKey: validErp(o.dealerKey) }));
   const before = dsAll.filter((o) => o.orderDate < launch && o.month === months[0]);
   const after = dsAll.filter((o) => o.orderDate > cutoff && months.includes(o.month));
   return {
@@ -128,6 +142,8 @@ export function buildCtx(data: any): Ctx | null {
     dsOutsideBefore: { orders: before.length, value: before.reduce((s, o) => s + (o.value ?? 0), 0) },
     dsAfterCutoff: { orders: after.length },
     models: [...new Set<string>(appLines.map(modelOf))].sort(),
+    sets,
+    overlapAvailable,
   };
 }
 
@@ -342,6 +358,8 @@ export interface View {
   dsPossibleDup: number;
   daysLabel: string;
   periodLabel: string;
+  /** dealer counts: set-based ones cover all the data, the activity ones follow the selected dates and filters */
+  overlap: OverlapSummary;
 }
 
 /** The month before the latest one and the latest: what a movement compares. With exactly two months this is (first, second). */
@@ -527,6 +545,7 @@ export function buildView(ctx: Ctx, f: Filters): View {
     ctx, f, months, both: months.length > 1, dealerKeys, show: { app: f.channel !== 'ds', ds: f.channel !== 'app' }, dsAvailable: !modelsOn,
     app: agg(aSel), ds: agg(dSel), appM, dsM, dsDupCount: dDup.filter(inM).length, rows, models, skus, mbd, mbdDealer, trend: buildTrend(ctx, dealerKeys, aFull), cmp: [cm1, cm2], appRejByModel,
     appOrders: aSel, dsOrders: dSel, dsPossibleDup: dSel.filter((o) => o.flags.includes('possible_duplicate')).length, daysLabel, periodLabel,
+    overlap: overlapSummary(ctx.sets, rows),
   };
 }
 

@@ -139,6 +139,29 @@ function Sidebar({ collapsed, onToggle, mobileOpen, closeMobile }: { collapsed: 
   );
 }
 
+/** Shown on every page whenever the latest published data could not be retrieved: the dashboards never fall back to older data in silence. */
+function PublishedDataWarning() {
+  const { published, provenance, refreshFromPublished } = useData();
+  const [busy, setBusy] = useState(false);
+  if (!published.error) return null;
+  const shown = provenance.published.length ? `the last published copy saved in this browser${published.versionId ? ` (version ${published.versionId})` : ''}` : 'the data embedded in this page, which may be older than what was published';
+  return (
+    <div className="mb-4">
+      <Notice
+        tone="warn"
+        title="The latest published data could not be retrieved"
+        action={
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { setBusy(true); void refreshFromPublished().finally(() => setBusy(false)); }} data-testid="warning-retry">
+            {busy ? 'Trying…' : 'Try again'}
+          </button>
+        }
+      >
+        {published.error} The dashboards are showing {shown}, so figures may differ from what was last published.
+      </Notice>
+    </div>
+  );
+}
+
 export function Layout(): ReactNode {
   const { data, loading, storageNote } = useData();
   const loc = useLocation();
@@ -196,6 +219,7 @@ export function Layout(): ReactNode {
                 </span>
               ))}
             </nav>
+            <PublishedDataWarning />
             {storageNote && (
               <div className="mb-4">
                 <Notice tone="warn" title="Showing the embedded data only">{storageNote}</Notice>
