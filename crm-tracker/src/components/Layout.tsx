@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronDown, ChevronRight, Menu, PanelLeftClose, PanelLeftOp
 import clsx from 'clsx';
 import { NAV, crumbsFor } from './nav';
 import { useData } from '../state/DataContext';
+import { useAdmin } from '../state/AdminContext';
 import { DealerProfile } from './DealerProfile';
 import { Assistant } from './Assistant';
 import { Notice } from './ui';
@@ -162,6 +163,26 @@ function PublishedDataWarning() {
   );
 }
 
+/** For the administrator only: imports that exist in this browser alone. Nobody else sees them until they are published. */
+function UnpublishedNotice() {
+  const { admin } = useAdmin();
+  const { provenance } = useData();
+  const { pathname } = useLocation();
+  if (admin.phase !== 'admin' || provenance.local.length === 0 || pathname === '/admin') return null;
+  const n = provenance.local.length;
+  return (
+    <div className="mb-4">
+      <Notice
+        tone="warn"
+        title={`${n} imported dataset${n === 1 ? ' is' : 's are'} not published yet`}
+        action={<Link to="/admin" className="btn btn-sm btn-primary" data-testid="unpublished-open">Review and publish</Link>}
+      >
+        {n === 1 ? 'It is' : 'They are'} visible on this device only. Other users do not see {n === 1 ? 'it' : 'them'} until you publish: {provenance.local.join(', ')}.
+      </Notice>
+    </div>
+  );
+}
+
 export function Layout(): ReactNode {
   const { data, loading, storageNote } = useData();
   const loc = useLocation();
@@ -220,6 +241,7 @@ export function Layout(): ReactNode {
               ))}
             </nav>
             <PublishedDataWarning />
+            <UnpublishedNotice />
             {storageNote && (
               <div className="mb-4">
                 <Notice tone="warn" title="Showing the embedded data only">{storageNote}</Notice>

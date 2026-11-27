@@ -169,7 +169,7 @@ export default function DataManagement() {
           <div>
             <div className="label">This browser checked</div>
             <div className="text-lg font-semibold">{dt(published.checkedAt)}</div>
-            <div className="text-xs text-ink-3">{published.keptLocal.length > 0 ? `${published.keptLocal.length} dataset${published.keptLocal.length === 1 ? ' is' : 's are'} not updated because of unpublished imports here.` : 'Updates arrive on their own about every minute.'}</div>
+            <div className="text-xs text-ink-3">{published.keptLocal.length > 0 ? `${published.keptLocal.length} dataset${published.keptLocal.length === 1 ? ' is' : 's are'} not updated because of unpublished imports here.` : 'Updates arrive on their own about every 30 seconds.'}</div>
           </div>
         </div>
       </Card>

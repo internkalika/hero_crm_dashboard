@@ -72,7 +72,8 @@ export interface PublishedInfo {
 
 /** how long the first load waits for the published data before showing what is already stored */
 const FIRST_SYNC_WAIT_MS = 1500;
-const POLL_MS = 60_000;
+/** how often an open dashboard asks for a newer published version (and also when the tab is shown again, the window gains focus or the network returns) */
+export const POLL_MS = 30_000;
 
 const DataCtx = createContext<Ctx | null>(null);
 
@@ -160,7 +161,7 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
     return () => clientRef.current?.terminate();
   }, [reload]);
 
-  // other viewers pick up a publish by themselves: every minute while the page is open, and when it comes back into view
+  // other viewers pick up a publish by themselves: every 30 seconds while the page is open, and when it comes back into view
   useEffect(() => {
     if (typeof window === 'undefined' || window.location.protocol === 'file:') return;
     const tick = () => {
@@ -168,9 +169,13 @@ export function DataProvider({ children, clientFactory }: { children: ReactNode;
     };
     const id = window.setInterval(tick, POLL_MS);
     document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    window.addEventListener('online', tick);
     return () => {
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('online', tick);
     };
   }, [syncNow]);
 

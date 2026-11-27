@@ -183,3 +183,26 @@ Local rehearsal without Vercel: `npm run build:vercel`, then `CRM_STORE_DIR=.loc
 `npx vite-node --mode vercel scripts/reconcile-dealers.ts https://<site> table.csv` reads the latest PUBLISHED version of a site (public endpoints, no login) and prints the same reconciliation, with the version id, for a spreadsheet check.
 
 Preview and Production read different folders (`crm-tracker/preview/` and `crm-tracker/production/`) of the same Blob store. Data published from one is not visible to the other: if a deployment shows the embedded data, diagnostics say "Nothing has been published for this environment yet".
+
+## Synchronisation guarantees (one publish reaches everyone)
+
+The published data lives only in the private Blob store, in the folder of the environment that published it (`crm-tracker/production/` for the production URL). `current.json` in that folder is the one active reference; every viewer reads it through the public `/api/snapshot` and downloads the datasets it names through `/api/dataset`. Nothing a viewer needs is kept only in an administrator's browser.
+
+* **"Published" is only reported after the store confirms it.** Before the active reference moves, every dataset of the new version must exist in the store. After it moves, the server reads the reference back and the version chain; if the store does not report the new version as active the request fails with `publish_unverified` and the previous version stays active. The browser then reads the PUBLIC snapshot (a unique address each time, so no edge cache can answer) until it names the new version and lists every dataset sent; only then does Data Management say "Published". Otherwise it says what the public snapshot showed, and that other users will not see the update.
+* **Viewers check every 30 seconds** while the dashboard is open (and when the tab is shown again, the window gains focus or the network returns) and refresh by themselves when a newer version exists. Nothing to clear, import or sign in to. `/api/snapshot` is cached by the CDN for 5 seconds at most; datasets are addressed by their checksum, so a cached dataset can never be a stale one.
+* **Unpublished imports stay separate.** An import lives in the importing browser only. The administrator sees a banner on every page ("N imported datasets are not published yet ... visible on this device only") until they are published; nobody else is affected by them.
+* **The embedded baseline never shadows a published dataset.** When a newer embedded snapshot replaces a few datasets in a browser, the browser forgets that it had applied the published copy of them and downloads it again.
+* **Failures are loud.** A service error, a failed or corrupt download, or an unreachable service shows a warning with the reason on every page, and the next check retries.
+
+**Environments.** The production URL reads `crm-tracker/production/`; a Preview reads `crm-tracker/preview/`. Data published from a Preview is not on the production URL. To publish for everyone, sign in at the production URL (the three server variables and the Blob connection must exist for **Production**) and publish there.
+
+**Backup and copy tools** (never delete or overwrite; need `vercel env pull .env.local` for `BLOB_STORE_ID` and a short-lived `VERCEL_OIDC_TOKEN`):
+
+```bash
+npx vite-node scripts/blob-tools.ts status crm-tracker/production
+npx vite-node scripts/blob-tools.ts backup crm-tracker/production ./backup-production
+npx vite-node scripts/blob-tools.ts copy crm-tracker/preview crm-tracker/production          # dry run
+npx vite-node scripts/blob-tools.ts copy crm-tracker/preview crm-tracker/production --apply  # only when production has no published version yet
+```
+
+**Checks:** `node tools/compat/e2e_sync.cjs` (browsers A, B and a session with empty storage; a second update after closing and reopening).

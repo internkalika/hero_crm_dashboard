@@ -259,7 +259,7 @@ describe('publishing', () => {
     await publish(c, { baseVersion: null, datasets: [await upload(c, usage([['a', 'Open']]))] });
     const first = await snapshotH.GET(req('GET', '/api/snapshot'));
     expect(first.headers.get('cache-control')).toBe('no-cache'); // a browser must always revalidate: a stale answer would delay a publish
-    expect(first.headers.get('vercel-cdn-cache-control')).toMatch(/max-age=10/);
+    expect(first.headers.get('vercel-cdn-cache-control')).toMatch(/max-age=5\b/);
     const again = await snapshotH.GET(req('GET', '/api/snapshot', { headers: { 'if-none-match': first.headers.get('etag')! } }));
     expect(again.status).toBe(304);
   });
@@ -372,6 +372,48 @@ describe('concurrency and failure', () => {
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ error: 'conflict', currentVersion: expect.stringMatching(/^v/) });
     expect((await publish(c, { baseVersion: null, datasets: [await upload(c, usage([['x', 'Open']]))] })).status).toBe(409); // "first publish" when one exists
+  });
+  it('does not report a publish that the store does not confirm: a pointer write that silently does not stick is an error, not a success', async () => {
+    const c = await signIn();
+    const v1 = await (await publish(c, { baseVersion: null, note: 'stable', datasets: [await upload(c, usage([['a', 'Open']]))] })).json();
+    class LostPointer implements Store {
+      readonly kind = 'file' as const;
+      constructor(private inner: Store) {}
+      head = (p: string) => this.inner.head(p);
+      getBytes = (p: string) => this.inner.getBytes(p);
+      getStream = (p: string) => this.inner.getStream(p);
+      list = (p: string) => this.inner.list(p);
+      del = (p: string[]) => this.inner.del(p);
+      put(p: string, b: Uint8Array, o: PutOptions) {
+        if (p.endsWith('/current.json')) return Promise.resolve({ etag: 'x', size: b.byteLength, uploadedAt: new Date().toISOString() }); // says OK, stores nothing
+        return this.inner.put(p, b, o);
+      }
+    }
+    setContext(ctxWith(new LostPointer(store)));
+    const res = await publish(c, { baseVersion: v1.versionId, note: 'lost', datasets: [await upload(c, usage([['a', 'Open'], ['b', 'Open']]))] });
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toBe('publish_unverified');
+    setContext(ctxWith(store));
+    expect((await status()).version?.versionId).toBe(v1.versionId); // everybody still gets the last good version
+  });
+  it('never points at a dataset that was not stored', async () => {
+    const c = await signIn();
+    class LostDataset implements Store {
+      readonly kind = 'file' as const;
+      constructor(private inner: Store) {}
+      head = (p: string) => (p.includes('/datasets/') ? Promise.resolve(null) : this.inner.head(p));
+      getBytes = (p: string) => this.inner.getBytes(p);
+      getStream = (p: string) => this.inner.getStream(p);
+      list = (p: string) => this.inner.list(p);
+      del = (p: string[]) => this.inner.del(p);
+      put = (p: string, b: Uint8Array, o: PutOptions) => this.inner.put(p, b, o);
+    }
+    setContext(ctxWith(new LostDataset(store)));
+    const res = await publish(c, { baseVersion: null, note: 'x', datasets: [await upload(c, usage([['a', 'Open']]))] });
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toBe('dataset_missing');
+    setContext(ctxWith(store));
+    expect((await status()).version).toBeNull();
   });
   it('leaves the active version untouched when the pointer cannot be moved', async () => {
     const c = await signIn();

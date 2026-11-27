@@ -8,8 +8,8 @@ export const GET = guard(async (request) => {
   if (!ctx.store) return json({ configured: false, version: null, publishedAt: null }, 200, { 'Cache-Control': 'no-cache', 'Vercel-CDN-Cache-Control': 'max-age=30' });
   const status = await publicStatus(ctx);
   const etag = `"${status.version?.versionId ?? 'none'}"`;
-  // browsers must revalidate every time (a stale answer would delay a publish reaching viewers); Vercel's CDN may reuse it for 10 s
-  const headers = { ETag: etag, 'Cache-Control': 'no-cache', 'Vercel-CDN-Cache-Control': 'max-age=10, stale-while-revalidate=20' };
+  // browsers must revalidate every time (a stale answer would delay a publish reaching viewers); Vercel's CDN may reuse it for 5 s
+  const headers = { ETag: etag, 'Cache-Control': 'no-cache', 'Vercel-CDN-Cache-Control': 'max-age=5' };
   if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { ...headers, ...SECURITY_HEADERS } });
   return json(status, 200, headers);
 });

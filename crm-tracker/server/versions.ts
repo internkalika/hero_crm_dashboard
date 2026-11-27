@@ -168,6 +168,10 @@ const entryOf = (p: DatasetPayload, sha256: string, bytes: number): PublishedDat
 
 async function movePointer(ctx: Context, cur: { etag: string } | null, manifest: VersionManifest) {
   const p = paths(ctx.cfg);
+  // never point at data that is not there: every dataset of the new version must be stored before it can become the active one
+  for (const d of manifest.datasets) {
+    if (!(await ctx.store!.head(p.dataset(d.sha256)))) throw new HttpError(500, 'dataset_missing', `The data of ${d.id} was not stored; nothing was published.`);
+  }
   await ctx.store!.put(p.manifest(manifest.versionId), enc(manifest), { contentType: 'application/json', ifNotExists: true });
   const pointer: CurrentPointer = { schema: 1, versionId: manifest.versionId, publishedAt: manifest.createdAt };
   try {
@@ -177,6 +181,13 @@ async function movePointer(ctx: Context, cur: { etag: string } | null, manifest:
     await ctx.store!.del([p.manifest(manifest.versionId)]).catch(() => undefined);
     if (e instanceof PreconditionFailed) throw conflict((await readCurrent(ctx))?.pointer.versionId ?? null);
     throw e;
+  }
+  // "published" is only reported after the store itself answers that this version is the active one (read back, not assumed)
+  const back = await readCurrent(ctx);
+  const stored = await readManifest(ctx, manifest.versionId);
+  const chain = back ? await versionChain(ctx, 5) : [];
+  if (!stored || !back || !chain.some((m) => m.versionId === manifest.versionId)) {
+    throw new HttpError(500, 'publish_unverified', 'The new version was written but the store does not report it as the active version. Do not rely on it: check Data Management, then publish again.');
   }
 }
 

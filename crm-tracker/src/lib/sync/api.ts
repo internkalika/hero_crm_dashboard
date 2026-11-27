@@ -50,11 +50,12 @@ export interface StatusProbe {
 }
 
 /** Public: which version is published, and when it fails, exactly how. Never throws. */
-export async function probeStatus(): Promise<StatusProbe> {
+export async function probeStatus(opts: { fresh?: boolean } = {}): Promise<StatusProbe> {
   const at = new Date().toISOString();
   if (!syncEnabled()) return { status: null, kind: 'no-backend', error: null, at };
   try {
-    const res = await fetch('/api/snapshot', { cache: 'no-cache', credentials: 'omit' });
+    // `fresh` adds a unique query: the CDN keys its cache on the whole address, so the answer comes from the store, not from an edge copy
+    const res = await fetch(opts.fresh ? `/api/snapshot?fresh=${Date.now()}` : '/api/snapshot', { cache: opts.fresh ? 'no-store' : 'no-cache', credentials: 'omit' });
     const json = (res.headers.get('content-type') ?? '').includes('json');
     if (res.status === 404 || res.status === 405 || (res.ok && !json)) {
       backendMissing = true; // a static host, or a single-page fallback answering for /api
@@ -69,8 +70,8 @@ export async function probeStatus(): Promise<StatusProbe> {
 }
 
 /** Public: which version is published. Resolves to null when the API cannot be reached (offline, no backend, a static copy). */
-export async function fetchStatus(): Promise<SnapshotStatus | null> {
-  return (await probeStatus()).status;
+export async function fetchStatus(opts: { fresh?: boolean } = {}): Promise<SnapshotStatus | null> {
+  return (await probeStatus(opts)).status;
 }
 
 export async function fetchDatasetBytes(sha: string): Promise<Uint8Array> {

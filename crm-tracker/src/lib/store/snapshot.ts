@@ -5,7 +5,7 @@
 // There is no button to load the snapshot again or to wipe everything; the snapshot is only a starting point.
 import { SNAPSHOT } from '@snapshot';
 import type { AppData, DatasetPayload } from '../types';
-import { markClean } from '../sync/state';
+import { loadSync, markClean, saveSync } from '../sync/state';
 import { addHistory, assembleAppData, kvGet, kvSet, listMeta, removeDataset, saveDataset } from './db';
 
 export interface SnapshotBundle {
@@ -80,6 +80,12 @@ export async function seedIfFirstOpen(): Promise<void> {
     }
   }
   await markClean(refreshed.map((p) => p.meta));
+  // The embedded copy just replaced these datasets. If the sync had recorded the published copy of one of them as applied, it would now
+  // believe it is current and never fetch it again: forget that, so the next sync downloads the published data over the embedded one.
+  const sync = await loadSync();
+  let forgot = false;
+  for (const p of refreshed) if (sync.shas[p.meta.id]) { delete sync.shas[p.meta.id]; forgot = true; }
+  if (forgot) await saveSync({ ...sync, versionId: null });
   await kvSet('snapshotVersion', version);
 }
 

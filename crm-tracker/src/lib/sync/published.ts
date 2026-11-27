@@ -125,6 +125,22 @@ export async function discardLocalChange(id: string): Promise<void> {
 
 /* --------------------------------- publishing --------------------------------- */
 
+/** Reads the public snapshot until it shows `versionId` with all `ids` (and none of `removed`); throws, saying what it saw, if it never does. */
+export async function confirmPublished(versionId: string | null, ids: string[], removed: string[], tries = 8, waitMs = 1500): Promise<SnapshotStatus> {
+  let saw = 'nothing';
+  for (let i = 0; i < tries; i++) {
+    const st = await fetchStatus({ fresh: true });
+    const v = st?.version;
+    if (v) {
+      saw = `version ${v.versionId}`;
+      const has = new Set(v.datasets.map((d) => d.id));
+      if (v.versionId === versionId && ids.every((id) => has.has(id)) && removed.every((id) => !has.has(id))) return st;
+    } else saw = st ? 'no published version' : 'no answer from the service';
+    if (i < tries - 1) await new Promise((r) => setTimeout(r, waitMs));
+  }
+  throw new Error(`The service accepted the publish, but the public snapshot still shows ${saw} instead of ${versionId}. Other users will not see this update until that changes: do not rely on it, check Data Management and publish again.`);
+}
+
 export interface PublishPreview {
   id: string;
   kind: 'new' | 'changed' | 'removed';
@@ -202,8 +218,10 @@ export async function publishLocal(opts: { ids: string[]; remove: string[]; base
   }
   opts.onProgress?.({ stage: 'Publishing', done: total, total });
   const out = await adminPublish({ baseVersion: opts.baseVersion, note: opts.note, datasets, remove: opts.remove });
+  // The service has answered, but "published" is only true once the PUBLIC snapshot (what every other user reads, straight from the
+  // store, past any edge cache) names this version as the active one and lists every dataset that was sent.
+  const st = out.unchanged ? await fetchStatus({ fresh: true }) : await confirmPublished(out.versionId, opts.ids, opts.remove);
   // take the sanitized copy back, so this browser shows exactly what everybody else will see
-  const st = await fetchStatus();
   if (st?.version) {
     // mark what was just published as clean first, otherwise the sync would keep the (unsanitized) local copy
     const state = await loadSync();
